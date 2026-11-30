@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+profiles/
+_tccn_update.bat
+*_new.exe

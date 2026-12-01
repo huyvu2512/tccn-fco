@@ -4,6 +4,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Callable, Optional
 
 import numpy as np
@@ -51,26 +52,41 @@ class SnipeEngine:
         on_log: Callable[[str], None],
         on_snapshot: Callable[[ScanSnapshot], None],
         on_stopped: Callable[[str], None],
+        on_cursor: Optional[Callable[[str, int, int, str], None]] = None,
     ) -> None:
         self.vision = vision
         self.on_log = on_log
         self.on_snapshot = on_snapshot
         self.on_stopped = on_stopped
+        self.on_cursor = on_cursor
 
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._running = False
         self.end_time: Optional[float] = None
+        self._hour_parity: str = "none"  # "none" | "even" | "odd"
+        self._win_min_start: int = 0
+        self._win_min_end: int = 59
 
     @property
     def is_running(self) -> bool:
         return self._running
 
-    def start(self, profile: AppProfile, end_timestamp: Optional[float] = None) -> None:
+    def start(
+        self,
+        profile: AppProfile,
+        end_timestamp: Optional[float] = None,
+        hour_parity: str = "none",
+        win_min_start: int = 0,
+        win_min_end: int = 59,
+    ) -> None:
         if self._running:
             return
         self._stop_event.clear()
         self._running = True
+        self._hour_parity = hour_parity
+        self._win_min_start = win_min_start
+        self._win_min_end = win_min_end
         if end_timestamp is not None:
             self.end_time = end_timestamp
         else:
@@ -122,17 +138,30 @@ class SnipeEngine:
             hwnd = window_from_point(m1.x, m1.y)
         return hwnd
 
-    def _do_hover(self, hwnd: int, x: int, y: int) -> None:
+    def _do_hover(self, hwnd: int, x: int, y: int, label: str = "") -> None:
+        if self.on_cursor and label:
+            self.on_cursor("hover", x, y, label)
         if hwnd:
             bg_hover(hwnd, x, y)
         else:
             move_mouse(x, y)
 
-    def _do_click(self, hwnd: int, x: int, y: int) -> None:
+    def _do_click(self, hwnd: int, x: int, y: int, label: str = "") -> None:
+        if self.on_cursor:
+            self.on_cursor("click", x, y, label)
         if hwnd:
             bg_click(hwnd, x, y)
         else:
             click_at(x, y)
+
+    def _is_in_time_window(self) -> bool:
+        if self._hour_parity not in ("even", "odd"):
+            return True
+        now = datetime.now()
+        hour_ok = (now.hour % 2 == 0) if self._hour_parity == "even" else (now.hour % 2 == 1)
+        m_end = 59 if self._win_min_end >= 60 else self._win_min_end
+        min_ok = self._win_min_start <= now.minute <= m_end
+        return hour_ok and min_ok
 
     @staticmethod
     def _rand_ms(base_ms: int, min_ratio: float = 0.85, max_ratio: float = 1.35) -> int:
@@ -163,11 +192,22 @@ class SnipeEngine:
             mm_click_y = roi_mm.y + roi_mm.h // 2
 
             mode_label = "Max" if profile.mode == "buy" else "Min"
+            waiting_window_logged = False
 
             while not self._stop_event.is_set():
                 if self.end_time is not None and time.time() >= self.end_time:
                     stop_reason = "Hết thời gian an toàn (30p)."
                     break
+
+                if not self._is_in_time_window():
+                    if not waiting_window_logged:
+                        p_lbl = "Chẵn" if self._hour_parity == "even" else "Lẻ"
+                        self.on_log(f"Đợi giờ {p_lbl} ({self._win_min_start:02d}-{self._win_min_end:02d}p)...")
+                        waiting_window_logged = True
+                    if not self._sleep_ms(900):
+                        break
+                    continue
+                waiting_window_logged = False
 
                 iteration += 1
                 t0 = time.perf_counter()
@@ -193,10 +233,10 @@ class SnipeEngine:
                 self._do_hover(hwnd, max(0, m_relist.x - 30), m_relist.y)
                 if not self._sleep_ms(30):
                     break
-                self._do_hover(hwnd, m_relist.x, m_relist.y)
+                self._do_hover(hwnd, m_relist.x, m_relist.y, "Hover")
                 if not self._sleep_ms(random.randint(130, 175)):
                     break
-                self._do_click(hwnd, m_relist.x, m_relist.y)
+                self._do_click(hwnd, m_relist.x, m_relist.y, "ĐK lại")
 
                 # 2. Wait for popup; if missed once, nudge & click Đăng ký lại once more immediately
                 ok, popup_open = self._wait_for_popup(profile)
@@ -206,10 +246,10 @@ class SnipeEngine:
                     self._do_hover(hwnd, max(0, m_relist.x - 30), m_relist.y)
                     if not self._sleep_ms(30):
                         break
-                    self._do_hover(hwnd, m_relist.x, m_relist.y)
+                    self._do_hover(hwnd, m_relist.x, m_relist.y, "Hover")
                     if not self._sleep_ms(160):
                         break
-                    self._do_click(hwnd, m_relist.x, m_relist.y)
+                    self._do_click(hwnd, m_relist.x, m_relist.y, "ĐK lại")
                     ok, popup_open = self._wait_for_popup(profile)
                     if not ok:
                         break
@@ -274,7 +314,7 @@ class SnipeEngine:
                         )
                     )
                     self.on_log(f"#{iteration}: Chưa đọc đủ")
-                    self._do_click(hwnd, m_cancel.x, m_cancel.y)
+                    self._do_click(hwnd, m_cancel.x, m_cancel.y, "Hủy")
                     min_ms = max(2000, int(profile.timing.min_delay_s * 1000))
                     max_ms = max(min_ms + 2000, int(profile.timing.max_delay_s * 1000))
                     if not self._sleep_ms(random.randint(min_ms, max_ms)):
@@ -310,10 +350,11 @@ class SnipeEngine:
 
                 if triggered:
                     # Click K2 to set new price, wait for UI, then click Mua/Bán
-                    self._do_click(hwnd, mm_click_x, mm_click_y)
+                    act_lbl = "Mua!" if profile.mode == "buy" else "Bán!"
+                    self._do_click(hwnd, mm_click_x, mm_click_y, f"Set {mode_label}")
                     if not self._sleep_ms(random.randint(110, 140)):
                         break
-                    self._do_click(hwnd, m_action.x, m_action.y)
+                    self._do_click(hwnd, m_action.x, m_action.y, act_lbl)
 
                     # Wait until popup closes back to outer DS của bạn screen (retry click once if still open)
                     for retry in range(2):
@@ -329,7 +370,7 @@ class SnipeEngine:
                                 break
                         if closed or retry == 1 or self._stop_event.is_set():
                             break
-                        self._do_click(hwnd, m_action.x, m_action.y)
+                        self._do_click(hwnd, m_action.x, m_action.y, act_lbl)
 
                     # Re-check K1 (Giá đặt) on the outer screen before marking done
                     self._sleep_ms(150)
@@ -363,7 +404,7 @@ class SnipeEngine:
                     break
                 else:
                     # Click Hủy immediately, then run K3 OCR + refresh K1 during the random wait
-                    self._do_click(hwnd, m_cancel.x, m_cancel.y)
+                    self._do_click(hwnd, m_cancel.x, m_cancel.y, "Hủy")
                     wait_start = time.perf_counter()
                     if slot_crop is not None:
                         _pos, slot_text = self.vision.read_slot_position(slot_crop, res_mm.value)

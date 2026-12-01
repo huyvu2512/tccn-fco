@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 GITHUB_REPO = "huyvu2512/tccn-fco"
 RELEASES_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 EXE_ASSET_NAME = "TCCN-FCO-Auto.exe"

@@ -1,11 +1,29 @@
 from __future__ import annotations
 
+import ctypes
 import tkinter as tk
 from typing import Callable, Optional
 
 from .config import AppProfile
 
 TRANSPARENT_KEY = "#010203"
+
+
+def _make_click_through(win: tk.Toplevel) -> None:
+    """Set WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE so clicks pass straight through."""
+    try:
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(int(win.winfo_id())) or int(win.winfo_id())
+        GWL_EXSTYLE = -20
+        WS_EX_LAYERED = 0x00080000
+        WS_EX_TRANSPARENT = 0x00000020
+        WS_EX_NOACTIVATE = 0x08000000
+        style = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        ctypes.windll.user32.SetWindowLongW(
+            hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+        )
+    except Exception:
+        pass
 
 MARKER_COLORS = {
     "1": "#00C853",  # Green - Đăng ký lại
@@ -293,6 +311,157 @@ class SinglePointPicker:
             self.on_cancel()
 
 
+class VirtualCursorOverlay:
+    """
+    Click-through virtual cursor overlay showing where the background engine
+    is hovering or clicking in real time without touching the physical mouse.
+    """
+
+    def __init__(self, master: tk.Misc) -> None:
+        self.master = master
+        self.win: Optional[tk.Toplevel] = None
+        self.canvas: Optional[tk.Canvas] = None
+        self._visible = False
+        self._ripple_job: Optional[str] = None
+
+    def _ensure_win(self) -> None:
+        if self.win is not None:
+            return
+        win = tk.Toplevel(self.master)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=TRANSPARENT_KEY)
+        win.attributes("-transparentcolor", TRANSPARENT_KEY)
+        canvas = tk.Canvas(win, width=160, height=56, bg=TRANSPARENT_KEY, highlightthickness=0)
+        canvas.pack(fill="both", expand=True)
+        self.win = win
+        self.canvas = canvas
+        _make_click_through(win)
+
+    def show_action(self, kind: str, x: int, y: int, label: str) -> None:
+        self._ensure_win()
+        assert self.win is not None and self.canvas is not None
+        if self._ripple_job is not None:
+            try:
+                self.master.after_cancel(self._ripple_job)
+            except Exception:
+                pass
+            self._ripple_job = None
+
+        # Tip of arrow sits at (14, 14) inside the 160x56 canvas, offset 2px so OCR isn't blocked
+        ox, oy = x - 14, y - 14
+        self.win.geometry(f"160x56+{ox}+{oy}")
+        self.win.deiconify()
+        self.win.lift()
+        self._visible = True
+        self._draw(kind, label, ripple=True)
+
+        if kind == "click":
+            self._ripple_job = self.master.after(200, lambda: self._draw(kind, label, ripple=False))
+
+    def _draw(self, kind: str, label: str, ripple: bool) -> None:
+        if self.canvas is None or not self._visible:
+            return
+        self.canvas.delete("all")
+        tip_x, tip_y = 14, 14
+
+        if kind == "click" and ripple:
+            self.canvas.create_oval(
+                tip_x - 11, tip_y - 11, tip_x + 11, tip_y + 11,
+                outline="#22C55E" if "ĐK" in label or "Max" in label or "Min" in label else "#FF3D00",
+                width=2,
+            )
+
+        arrow_color = "#00E5FF" if kind == "hover" else "#22C55E"
+        if "Hủy" in label:
+            arrow_color = "#94A3B8"
+        elif "Mua" in label or "Bán" in label:
+            arrow_color = "#FF5252"
+
+        # Crisp pointer arrow pointing up-left to (tip_x, tip_y), body extends down-right
+        pts = [
+            tip_x + 2, tip_y + 2,
+            tip_x + 2, tip_y + 20,
+            tip_x + 7, tip_y + 15,
+            tip_x + 12, tip_y + 23,
+            tip_x + 15, tip_y + 21,
+            tip_x + 10, tip_y + 13,
+            tip_x + 17, tip_y + 13,
+        ]
+        self.canvas.create_polygon(pts, fill=arrow_color, outline="#FFFFFF", width=1)
+        if label:
+            self.canvas.create_text(
+                tip_x + 22, tip_y + 14, text=label, anchor="w", fill=arrow_color, font=("Segoe UI", 9, "bold")
+            )
+
+    def hide(self) -> None:
+        if self.win is not None and self._visible:
+            self.win.withdraw()
+        self._visible = False
+
+    def destroy(self) -> None:
+        if self.win is not None:
+            self.win.destroy()
+            self.win = None
+            self.canvas = None
+        self._visible = False
+
+
+class ClockOverlay:
+    """Transparent click-through real-time HH:MM:SS clock at top-right of FC ONLINE."""
+
+    def __init__(self, master: tk.Misc) -> None:
+        self.master = master
+        self.win: Optional[tk.Toplevel] = None
+        self.lbl: Optional[tk.Label] = None
+        self._visible = False
+
+    def _ensure_win(self) -> None:
+        if self.win is not None:
+            return
+        win = tk.Toplevel(self.master)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=TRANSPARENT_KEY)
+        win.attributes("-transparentcolor", TRANSPARENT_KEY)
+        lbl = tk.Label(
+            win,
+            text="00:00:00",
+            bg=TRANSPARENT_KEY,
+            fg="#FFFFFF",
+            font=("Segoe UI", 16, "bold"),
+        )
+        lbl.pack()
+        self.win = win
+        self.lbl = lbl
+        _make_click_through(win)
+
+    def update_clock(self, right: int, top: int, time_str: str) -> None:
+        self._ensure_win()
+        assert self.win is not None and self.lbl is not None
+        self.lbl.configure(text=time_str)
+        # Position neatly at top-right inside FC ONLINE window with right padding
+        x = max(0, right - 148)
+        y = max(0, top + 38)
+        self.win.geometry(f"+{x}+{y}")
+        if not self._visible:
+            self.win.deiconify()
+            self.win.lift()
+            self._visible = True
+
+    def hide(self) -> None:
+        if self.win is not None and self._visible:
+            self.win.withdraw()
+        self._visible = False
+
+    def destroy(self) -> None:
+        if self.win is not None:
+            self.win.destroy()
+            self.win = None
+            self.lbl = None
+        self._visible = False
+
+
 class SingleRoiPicker:
     """Fullscreen translucent picker: drag a rectangle to define an ROI box."""
 
@@ -373,3 +542,154 @@ class SingleRoiPicker:
         self.win.destroy()
         if self.on_cancel:
             self.on_cancel()
+
+
+class VirtualCursorOverlay:
+    """
+    Click-through virtual cursor overlay showing where the background engine
+    is hovering or clicking in real time without touching the physical mouse.
+    """
+
+    def __init__(self, master: tk.Misc) -> None:
+        self.master = master
+        self.win: Optional[tk.Toplevel] = None
+        self.canvas: Optional[tk.Canvas] = None
+        self._visible = False
+        self._ripple_job: Optional[str] = None
+
+    def _ensure_win(self) -> None:
+        if self.win is not None:
+            return
+        win = tk.Toplevel(self.master)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=TRANSPARENT_KEY)
+        win.attributes("-transparentcolor", TRANSPARENT_KEY)
+        canvas = tk.Canvas(win, width=160, height=56, bg=TRANSPARENT_KEY, highlightthickness=0)
+        canvas.pack(fill="both", expand=True)
+        self.win = win
+        self.canvas = canvas
+        _make_click_through(win)
+
+    def show_action(self, kind: str, x: int, y: int, label: str) -> None:
+        self._ensure_win()
+        assert self.win is not None and self.canvas is not None
+        if self._ripple_job is not None:
+            try:
+                self.master.after_cancel(self._ripple_job)
+            except Exception:
+                pass
+            self._ripple_job = None
+
+        # Tip of arrow sits at (14, 14) inside the 160x56 canvas, offset 2px so OCR isn't blocked
+        ox, oy = x - 14, y - 14
+        self.win.geometry(f"160x56+{ox}+{oy}")
+        self.win.deiconify()
+        self.win.lift()
+        self._visible = True
+        self._draw(kind, label, ripple=True)
+
+        if kind == "click":
+            self._ripple_job = self.master.after(200, lambda: self._draw(kind, label, ripple=False))
+
+    def _draw(self, kind: str, label: str, ripple: bool) -> None:
+        if self.canvas is None or not self._visible:
+            return
+        self.canvas.delete("all")
+        tip_x, tip_y = 14, 14
+
+        if kind == "click" and ripple:
+            self.canvas.create_oval(
+                tip_x - 11, tip_y - 11, tip_x + 11, tip_y + 11,
+                outline="#22C55E" if "ĐK" in label or "Max" in label or "Min" in label else "#FF3D00",
+                width=2,
+            )
+
+        arrow_color = "#00E5FF" if kind == "hover" else "#22C55E"
+        if "Hủy" in label:
+            arrow_color = "#94A3B8"
+        elif "Mua" in label or "Bán" in label:
+            arrow_color = "#FF5252"
+
+        # Crisp pointer arrow pointing up-left to (tip_x, tip_y), body extends down-right
+        pts = [
+            tip_x + 2, tip_y + 2,
+            tip_x + 2, tip_y + 20,
+            tip_x + 7, tip_y + 15,
+            tip_x + 12, tip_y + 23,
+            tip_x + 15, tip_y + 21,
+            tip_x + 10, tip_y + 13,
+            tip_x + 17, tip_y + 13,
+        ]
+        self.canvas.create_polygon(pts, fill=arrow_color, outline="#FFFFFF", width=1)
+        if label:
+            self.canvas.create_text(
+                tip_x + 22, tip_y + 14, text=label, anchor="w", fill=arrow_color, font=("Segoe UI", 9, "bold")
+            )
+
+    def hide(self) -> None:
+        if self.win is not None and self._visible:
+            self.win.withdraw()
+        self._visible = False
+
+    def destroy(self) -> None:
+        if self.win is not None:
+            self.win.destroy()
+            self.win = None
+            self.canvas = None
+        self._visible = False
+
+
+class ClockOverlay:
+    """Transparent click-through real-time HH:MM:SS clock at top-right of FC ONLINE."""
+
+    def __init__(self, master: tk.Misc) -> None:
+        self.master = master
+        self.win: Optional[tk.Toplevel] = None
+        self.lbl: Optional[tk.Label] = None
+        self._visible = False
+
+    def _ensure_win(self) -> None:
+        if self.win is not None:
+            return
+        win = tk.Toplevel(self.master)
+        win.overrideredirect(True)
+        win.attributes("-topmost", True)
+        win.configure(bg=TRANSPARENT_KEY)
+        win.attributes("-transparentcolor", TRANSPARENT_KEY)
+        lbl = tk.Label(
+            win,
+            text="00:00:00",
+            bg=TRANSPARENT_KEY,
+            fg="#FFFFFF",
+            font=("Segoe UI", 16, "bold"),
+        )
+        lbl.pack()
+        self.win = win
+        self.lbl = lbl
+        _make_click_through(win)
+
+    def update_clock(self, right: int, top: int, time_str: str) -> None:
+        self._ensure_win()
+        assert self.win is not None and self.lbl is not None
+        self.lbl.configure(text=time_str)
+        # Position neatly at top-right inside FC ONLINE window with right padding
+        x = max(0, right - 148)
+        y = max(0, top + 38)
+        self.win.geometry(f"+{x}+{y}")
+        if not self._visible:
+            self.win.deiconify()
+            self.win.lift()
+            self._visible = True
+
+    def hide(self) -> None:
+        if self.win is not None and self._visible:
+            self.win.withdraw()
+        self._visible = False
+
+    def destroy(self) -> None:
+        if self.win is not None:
+            self.win.destroy()
+            self.win = None
+            self.lbl = None
+        self._visible = False

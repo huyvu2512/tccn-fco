@@ -12,7 +12,14 @@ import customtkinter as ctk
 
 from .config import AppProfile, ProfileManager
 from .engine import ScanSnapshot, SnipeEngine
-from .overlay import MARKER_COLORS, OverlayWindow, SinglePointPicker, SingleRoiPicker
+from .overlay import (
+    MARKER_COLORS,
+    ClockOverlay,
+    OverlayWindow,
+    SinglePointPicker,
+    SingleRoiPicker,
+    VirtualCursorOverlay,
+)
 from .updater import APP_VERSION, ReleaseInfo, apply_update, check_for_update_async
 from .vision import ScreenVision, format_bp
 from .win_input import (
@@ -48,6 +55,7 @@ class MainApp(ctk.CTk):
             on_log=lambda msg: self.after(0, self.append_log, msg),
             on_snapshot=lambda snap: self.after(0, self._on_snapshot, snap),
             on_stopped=lambda reason: self.after(0, self._on_engine_stopped, reason),
+            on_cursor=lambda kind, x, y, lbl: self.after(0, self._on_virtual_cursor, kind, x, y, lbl),
         )
         self.overlay = OverlayWindow(
             self,
@@ -56,6 +64,8 @@ class MainApp(ctk.CTk):
             self.screen_h,
             on_change=self._on_overlay_dragged,
         )
+        self.vcursor = VirtualCursorOverlay(self)
+        self.clock_overlay = ClockOverlay(self)
 
         self._f8_down = False
         self._f9_down = False
@@ -63,8 +73,8 @@ class MainApp(ctk.CTk):
         self._picking = False
 
         self.title(f"TCCN FCO v{APP_VERSION}")
-        self.geometry("380x475+20+60")
-        self.minsize(360, 445)
+        self.geometry("380x535+20+60")
+        self.minsize(360, 505)
         self.attributes("-topmost", True)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._apply_window_icon()
@@ -83,20 +93,36 @@ class MainApp(ctk.CTk):
         self.mode_var = tk.StringVar(value="Mua" if self.profile.mode == "buy" else "Bán")
         ctk.CTkSegmentedButton(
             r3, values=["Mua", "Bán"], variable=self.mode_var,
-            command=self._on_mode_change, width=90, height=26
-        ).pack(side="left", padx=(6, 4), pady=5)
-
-        self.overlay_var = tk.BooleanVar(value=True)
-        ctk.CTkCheckBox(
-            r3, text="Khung", variable=self.overlay_var, command=self._on_overlay_checkbox,
-            width=64, checkbox_width=16, checkbox_height=16
-        ).pack(side="left", padx=4)
+            command=self._on_mode_change, width=100, height=26
+        ).pack(side="left", padx=(6, 6), pady=5)
 
         self.start_btn = ctk.CTkButton(
             r3, text="BẮT ĐẦU (F8)", height=26, fg_color="#16A34A", hover_color="#15803D",
             font=("Segoe UI", 11, "bold"), command=self._toggle_engine
         )
         self.start_btn.pack(side="right", padx=6, fill="x", expand=True)
+
+        # --- Options Row: Khung | Chuột ảo | Đồng hồ ---
+        r_opts = ctk.CTkFrame(self)
+        r_opts.pack(fill="x", padx=8, pady=(0, 3))
+
+        self.overlay_var = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            r_opts, text="Khung", variable=self.overlay_var, command=self._on_overlay_checkbox,
+            width=72, checkbox_width=16, checkbox_height=16
+        ).pack(side="left", padx=(8, 12), pady=4)
+
+        self.vcursor_var = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            r_opts, text="Chuột ảo", variable=self.vcursor_var,
+            width=84, checkbox_width=16, checkbox_height=16
+        ).pack(side="left", padx=8, pady=4)
+
+        self.clock_var = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            r_opts, text="Đồng hồ", variable=self.clock_var, command=self._sync_clock_overlay,
+            width=84, checkbox_width=16, checkbox_height=16
+        ).pack(side="left", padx=8, pady=4)
 
         # --- Speed Row: Min/Max delay (seconds) ---
         r_spd = ctk.CTkFrame(self)
@@ -116,11 +142,35 @@ class MainApp(ctk.CTk):
         )
         self.max_delay_entry.pack(side="left", padx=2)
 
+        # --- Time Window Row: Canh giờ Chẵn / Lẻ (session-only, reset every launch) ---
+        r_win = ctk.CTkFrame(self)
+        r_win.pack(fill="x", padx=8, pady=(0, 3))
+        ctk.CTkLabel(r_win, text="Canh giờ:", font=("Segoe UI", 11, "bold")).pack(side="left", padx=(8, 6), pady=4)
+        self.parity_var = tk.StringVar(value="Không")
+        ctk.CTkSegmentedButton(
+            r_win, values=["Không", "Chẵn", "Lẻ"], variable=self.parity_var,
+            width=140, height=24
+        ).pack(side="left", padx=2)
+
+        self.win_min_start_entry = ctk.CTkEntry(
+            r_win, width=38, height=24, justify="center", font=("Consolas", 11),
+            validate="key", validatecommand=vcmd
+        )
+        self.win_min_start_entry.pack(side="left", padx=(8, 2))
+        ctk.CTkLabel(r_win, text="-", font=("Segoe UI", 11, "bold")).pack(side="left", padx=2)
+        self.win_min_end_entry = ctk.CTkEntry(
+            r_win, width=38, height=24, justify="center", font=("Consolas", 11),
+            validate="key", validatecommand=vcmd
+        )
+        self.win_min_end_entry.pack(side="left", padx=2)
+
         self.min_delay_entry.bind("<KeyRelease>", self._on_min_delay_key)
         self.min_delay_entry.bind("<FocusOut>", lambda _e: self._sync_ui_to_profile())
         self.max_delay_entry.bind("<FocusOut>", lambda _e: self._sync_ui_to_profile())
         self.min_delay_entry.bind("<Return>", lambda _e: self.focus_set())
         self.max_delay_entry.bind("<Return>", lambda _e: self.focus_set())
+        self.win_min_start_entry.bind("<Return>", lambda _e: self.focus_set())
+        self.win_min_end_entry.bind("<Return>", lambda _e: self.focus_set())
         self.bind("<Button-1>", self._unfocus_entries_on_click, add="+")
 
         # --- Tabs ---
@@ -195,7 +245,13 @@ class MainApp(ctk.CTk):
 
     def _unfocus_entries_on_click(self, event: tk.Event) -> None:
         w = event.widget
-        if w not in (self.min_delay_entry._entry, self.max_delay_entry._entry):
+        entries = (
+            self.min_delay_entry._entry,
+            self.max_delay_entry._entry,
+            self.win_min_start_entry._entry,
+            self.win_min_end_entry._entry,
+        )
+        if w not in entries:
             self.focus_set()
 
     def _on_min_delay_key(self, _event: tk.Event) -> None:
@@ -402,9 +458,29 @@ class MainApp(ctk.CTk):
                 return
             if self.overlay.is_visible:
                 self.overlay.hide()
+
+            parity_map = {"Không": "none", "Chẵn": "even", "Lẻ": "odd"}
+            parity = parity_map.get(self.parity_var.get(), "none")
+            m1, m2 = 0, 59
+            if parity in ("even", "odd"):
+                try:
+                    m1 = max(0, min(59, int(self.win_min_start_entry.get().strip() or "0")))
+                    m2 = max(m1, min(60, int(self.win_min_end_entry.get().strip() or "60")))
+                except ValueError:
+                    m1, m2 = 0, 60
+                self.win_min_start_entry.delete(0, tk.END)
+                self.win_min_start_entry.insert(0, str(m1))
+                self.win_min_end_entry.delete(0, tk.END)
+                self.win_min_end_entry.insert(0, str(m2))
+
             self.start_btn.configure(text="DỪNG (F8)", fg_color="#DC2626", hover_color="#B91C1C")
             self.status_lbl.configure(text=f"Đang canh [{self.profile.mode.upper()}]...")
-            self.engine.start(self.profile)
+            self.engine.start(
+                self.profile,
+                hour_parity=parity,
+                win_min_start=m1,
+                win_min_end=m2,
+            )
 
     def _on_snapshot(self, snap: ScanSnapshot) -> None:
         self.roi_live_labels["current_price"].configure(text=f"-> {format_bp(snap.current.value)}")
@@ -416,9 +492,36 @@ class MainApp(ctk.CTk):
         )
 
     def _on_engine_stopped(self, reason: str) -> None:
+        self.vcursor.hide()
         self.start_btn.configure(text="BẮT ĐẦU (F8)", fg_color="#16A34A", hover_color="#15803D")
         self.status_lbl.configure(text=reason)
         self.append_log(reason)
+
+    def _on_virtual_cursor(self, kind: str, x: int, y: int, label: str) -> None:
+        if not self.engine.is_running or not self.vcursor_var.get():
+            self.vcursor.hide()
+            return
+        fco_hwnd = find_window_by_title(self.profile.target_window_title)
+        if fco_hwnd and not is_point_on_window(fco_hwnd, x, y):
+            self.vcursor.hide()
+            return
+        self.vcursor.show_action(kind, x, y, label)
+
+    def _sync_clock_overlay(self) -> None:
+        if not self.clock_var.get() or self._picking:
+            self.clock_overlay.hide()
+            return
+        if not self.profile.target_window_title:
+            self._auto_detect_game_window()
+        fco_hwnd = find_window_by_title(self.profile.target_window_title)
+        if not fco_hwnd or is_window_minimized(fco_hwnd):
+            self.clock_overlay.hide()
+            return
+        l, t, r, b = get_window_rect(fco_hwnd)
+        if not is_point_on_window(fco_hwnd, max(l + 10, r - 60), t + 45):
+            self.clock_overlay.hide()
+            return
+        self.clock_overlay.update_clock(r, t, datetime.now().strftime("%H:%M:%S"))
 
     def append_log(self, msg: str) -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -438,6 +541,7 @@ class MainApp(ctk.CTk):
         self._f9_down = f9
 
         self._sync_overlay_to_fco()
+        self._sync_clock_overlay()
         self.after(100, self._poll_hotkeys)
 
     def _apply_window_icon(self) -> None:
@@ -482,4 +586,6 @@ class MainApp(ctk.CTk):
         self.profile_mgr.save(self.profile)
         self.engine.stop()
         self.overlay.destroy()
+        self.vcursor.destroy()
+        self.clock_overlay.destroy()
         self.destroy()

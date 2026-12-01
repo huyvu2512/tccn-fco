@@ -10,6 +10,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 [![Version](https://img.shields.io/badge/Version-1.0.0-2ea44f)](https://github.com/huyvu2512/tccn-fco/releases/tag/v1.0.0)
 [![OCR](https://img.shields.io/badge/OCR-RapidOCR%20ONNX-orange)](https://github.com/RapidAI/RapidOCR)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 
 [![Stars](https://img.shields.io/github/stars/huyvu2512/tccn-fco?style=flat-square&label=Stars&color=FFCC00)](https://github.com/huyvu2512/tccn-fco/stargazers)
 [![Forks](https://img.shields.io/github/forks/huyvu2512/tccn-fco?style=flat-square&label=Forks&color=6e7681)](https://github.com/huyvu2512/tccn-fco/forks)
@@ -99,3 +100,9 @@ Khi tải hoặc cập nhật lên phiên bản `.exe` mới, cấu hình cũ v�
 ## Tuyên bố miễn trừ trách nhiệm
 
 Dự án được phát triển phục vụ mục đích học tập, nghiên cứu về xử lý ảnh (OCR), Windows API (`SendInput` / `PostMessage`) và Windows Graphics Capture. Dự án không liên kết và không đại diện cho EA Sports hoặc Garena. Người dùng tự chịu trách nhiệm khi sử dụng công cụ.
+
+---
+
+## Giấy phép
+
+Mã nguồn được phát hành theo giấy phép [GNU General Public License v3.0 (GPL-3.0)](./LICENSE).

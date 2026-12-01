@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import sys
 import tkinter as tk
 from datetime import datetime
@@ -442,13 +443,27 @@ class MainApp(ctk.CTk):
     def _apply_window_icon(self) -> None:
         try:
             base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-            png = base / "assets" / "logo.png"
             ico = base / "assets" / "logo.ico"
-            if png.exists():
-                self._icon_img = tk.PhotoImage(file=str(png))
-                self.iconphoto(True, self._icon_img)
-            if ico.exists():
-                self.iconbitmap(str(ico))
+            if not ico.exists():
+                return
+            self.iconbitmap(str(ico))
+            self.update_idletasks()
+            root_hwnd = get_root_hwnd(int(self.winfo_id()))
+            if root_hwnd:
+                u32 = ctypes.windll.user32
+                IMAGE_ICON = 1
+                LR_LOADFROMFILE = 0x0010
+                WM_SETICON = 0x0080
+                cx_big = u32.GetSystemMetrics(11)   # SM_CXICON
+                cy_big = u32.GetSystemMetrics(12)   # SM_CYICON
+                cx_sm = u32.GetSystemMetrics(49)    # SM_CXSMICON
+                cy_sm = u32.GetSystemMetrics(50)    # SM_CYSMICON
+                h_big = u32.LoadImageW(None, str(ico), IMAGE_ICON, cx_big, cy_big, LR_LOADFROMFILE)
+                h_sm = u32.LoadImageW(None, str(ico), IMAGE_ICON, cx_sm, cy_sm, LR_LOADFROMFILE)
+                if h_big:
+                    u32.SendMessageW(root_hwnd, WM_SETICON, 1, h_big)
+                if h_sm:
+                    u32.SendMessageW(root_hwnd, WM_SETICON, 0, h_sm)
         except Exception:
             pass
 

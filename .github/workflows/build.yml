@@ -1,0 +1,59 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Build TCCN-FCO-Auto.exe
+        run: |
+          python -m PyInstaller --noconfirm --onefile --windowed --uac-admin `
+            --name "TCCN-FCO-Auto" `
+            --icon "assets\logo.ico" `
+            --add-data "assets;assets" `
+            --exclude-module torch `
+            --exclude-module torchvision `
+            --exclude-module easyocr `
+            --collect-all rapidocr_onnxruntime `
+            --collect-all customtkinter `
+            --collect-all windows_capture `
+            main.py
+
+      - name: Upload unsigned artifact
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: TCCN-FCO-Auto-unsigned
+          path: dist/TCCN-FCO-Auto.exe
+
+      # Uncomment after SignPath Foundation approval and adding SIGNPATH_API_TOKEN & SIGNPATH_ORG_ID secrets:
+      # - name: Submit signing request to SignPath
+      #   if: startsWith(github.ref, 'refs/tags/v')
+      #   uses: signpath/github-action-submit-signing-request@v3
+      #   with:
+      #     api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+      #     organization-id: '${{ secrets.SIGNPATH_ORG_ID }}'
+      #     project-slug: 'tccn-fco'
+      #     signing-policy-slug: 'release-signing'
+      #     github-artifact-id: '${{ steps.upload-unsigned.outputs.artifact-id }}'
+      #     wait-for-completion: true
+      #     output-artifact-directory: 'dist-signed'

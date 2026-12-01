@@ -218,9 +218,23 @@ class ScreenVision:
                     return parse_fco_price(str(rec_res[0][0]))
             return OcrResult(raw_text="-", value=None, is_empty_dash=True)
 
-        texts = [item[1] for item in result if len(item) >= 2 and item[1]]
-        joined = " ".join(texts).strip()
-        return parse_fco_price(joined)
+        # Pick the highest-confidence numeric detection instead of concatenating boxes
+        best_res: Optional[OcrResult] = None
+        best_conf = -1.0
+        for item in result:
+            if len(item) < 3 or not item[1]:
+                continue
+            conf = float(item[2])
+            parsed = parse_fco_price(str(item[1]))
+            if parsed.value is not None and conf > best_conf:
+                best_conf = conf
+                best_res = parsed
+
+        if best_res is not None and best_conf >= 0.55:
+            return best_res
+        if best_res is not None:
+            return OcrResult(raw_text=best_res.raw_text, value=None, is_empty_dash=False)
+        return OcrResult(raw_text="", value=None, is_empty_dash=False)
 
     def read_slot_position(self, bgr_img: np.ndarray, target_price: Optional[int]) -> tuple[Optional[int], str]:
         """

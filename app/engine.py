@@ -281,12 +281,32 @@ class SnipeEngine:
                         break
                     continue
 
-                # 4. Baseline tracking: only trigger when Giá Max/Min JUMPS from initial baseline
+                # 4. Baseline tracking with 2-read confirmation to prevent 1-frame OCR glitches
                 if baseline_minmax is None:
+                    self._sleep_ms(25)
+                    confirm_base = self.vision.read_price(
+                        self.vision.capture_region(roi_mm.x, roi_mm.y, roi_mm.w, roi_mm.h)
+                    )
+                    if confirm_base.value != res_mm.value:
+                        self.on_log(f"#{iteration}: Chưa đọc ổn định, thử lại...")
+                        self._do_click(hwnd, m_cancel.x, m_cancel.y)
+                        if not self._sleep_ms(600):
+                            break
+                        continue
                     baseline_minmax = res_mm.value
                     self.on_log(f"Mốc {mode_label} ban đầu: {format_bp(baseline_minmax)}")
 
                 triggered = res_mm.value != baseline_minmax
+                if triggered:
+                    # Double-check in 25ms so a single-frame OCR misread (e.g. 113 -> 11,313) never false-triggers
+                    self._sleep_ms(25)
+                    confirm_mm = self.vision.read_price(
+                        self.vision.capture_region(roi_mm.x, roi_mm.y, roi_mm.w, roi_mm.h)
+                    )
+                    if confirm_mm.value != res_mm.value:
+                        if confirm_mm.value is not None:
+                            res_mm = confirm_mm
+                        triggered = res_mm.value != baseline_minmax
 
                 if triggered:
                     # Click K2 to set new price, wait for UI, then click Mua/Bán

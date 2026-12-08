@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import threading
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
@@ -20,7 +21,13 @@ from .overlay import (
     SingleRoiPicker,
     VirtualCursorOverlay,
 )
-from .updater import APP_VERSION, ReleaseInfo, apply_update, check_for_update_async
+from .updater import (
+    APP_VERSION,
+    ReleaseInfo,
+    check_for_update_async,
+    download_update,
+    launch_update_script,
+)
 from .vision import ScreenVision, format_bp
 from .win_input import (
     VK_F8,
@@ -572,14 +579,28 @@ class MainApp(ctk.CTk):
             pass
 
     def _on_update_found(self, info: ReleaseInfo) -> None:
-        msg = f"Đã có bản cập nhật mới {info.version} (hiện tại v{APP_VERSION}).\nBạn có muốn tải ngay không?"
-        if messagebox.askyesno("Cập nhật TCCN FCO", msg, parent=self):
-            self.append_log(f"Đang tải bản {info.version}...")
+        if not getattr(sys, "frozen", False) or not info.exe_url:
+            self.append_log(f"Có bản mới {info.version} ({info.release_url})")
+            return
+
+        self.append_log(f"Đang tự động tải bản {info.version}...")
+
+        def _bg_download() -> None:
             try:
-                if apply_update(info):
-                    self._on_close()
+                new_exe = download_update(info)
+                if new_exe is not None:
+                    self.after(0, self._finish_silent_update, new_exe)
             except Exception as exc:
-                self.append_log(f"Lỗi cập nhật: {exc}")
+                self.after(0, self.append_log, f"Lỗi cập nhật: {exc}")
+
+        threading.Thread(target=_bg_download, daemon=True).start()
+
+    def _finish_silent_update(self, new_exe: Path) -> None:
+        try:
+            if launch_update_script(new_exe):
+                self._on_close()
+        except Exception as exc:
+            self.append_log(f"Lỗi cập nhật: {exc}")
 
     def _on_close(self) -> None:
         self._sync_ui_to_profile()

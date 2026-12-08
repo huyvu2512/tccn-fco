@@ -109,25 +109,41 @@ class SnipeEngine:
         return not self._stop_event.is_set()
 
     def _wait_for_popup(self, profile: AppProfile) -> tuple[bool, bool]:
-        """Wait for bright popup as fast as possible. Returns (should_continue, popup_detected)."""
+        """Wait for bright popup as fast as possible, allowing lag/fade-in to settle."""
         timing = profile.timing
         if not timing.use_smart_popup_wait:
             return self._sleep_ms(timing.popup_wait_ms), True
 
-        if not self._sleep_ms(50):
+        if not self._sleep_ms(80):
             return False, False
 
         roi = profile.rois["minmax_price"]
-        deadline = time.perf_counter() + (min(timing.popup_timeout_ms, 700) / 1000.0)
+        timeout_ms = max(timing.popup_timeout_ms, 1500)
+        deadline = time.perf_counter() + (timeout_ms / 1000.0)
         while time.perf_counter() < deadline:
             if self._stop_event.is_set():
                 return False, False
             crop = self.vision.capture_region(roi.x, roi.y, roi.w, roi.h)
             if float(np.mean(crop)) > 145.0:
-                return self._sleep_ms(60), True
-            time.sleep(0.015)
+                return self._sleep_ms(140), True
+            time.sleep(0.02)
 
         return (not self._stop_event.is_set()), False
+
+    def _close_popup_and_wait(self, hwnd: int, m_cancel, roi_mm) -> bool:
+        """Click Hủy and wait until the modal actually closes (retries once if game lagged)."""
+        self._do_click(hwnd, m_cancel.x, m_cancel.y, "Hủy")
+        retried = False
+        for idx in range(18):
+            if not self._sleep_ms(60):
+                return False
+            check_crop = self.vision.capture_region(roi_mm.x, roi_mm.y, roi_mm.w, roi_mm.h)
+            if float(np.mean(check_crop)) < 130.0:
+                return self._sleep_ms(80)
+            if idx == 8 and not retried:
+                retried = True
+                self._do_click(hwnd, m_cancel.x, m_cancel.y, "Hủy")
+        return not self._stop_event.is_set()
 
     def _resolve_hwnd(self, profile: AppProfile) -> int:
         if profile.input_mode != "background":
@@ -274,7 +290,7 @@ class SnipeEngine:
                 slot_crop: Optional[np.ndarray] = None
                 slot_text = "Vị trí #1"
 
-                for attempt in range(4):
+                for attempt in range(6):
                     if self._stop_event.is_set():
                         break
                     if initial_cur is None:
@@ -295,7 +311,7 @@ class SnipeEngine:
                                 break
                         else:
                             break
-                    if attempt < 3 and not self._sleep_ms(100):
+                    if attempt < 5 and not self._sleep_ms(120):
                         break
 
                 if self._stop_event.is_set():
@@ -314,23 +330,26 @@ class SnipeEngine:
                         )
                     )
                     self.on_log(f"#{iteration}: Chưa đọc đủ")
-                    self._do_click(hwnd, m_cancel.x, m_cancel.y, "Hủy")
+                    if not self._close_popup_and_wait(hwnd, m_cancel, roi_mm):
+                        break
                     min_ms = max(2000, int(profile.timing.min_delay_s * 1000))
                     max_ms = max(min_ms + 2000, int(profile.timing.max_delay_s * 1000))
                     if not self._sleep_ms(random.randint(min_ms, max_ms)):
                         break
                     continue
 
-                # 4. Baseline tracking with 2-read confirmation to prevent 1-frame OCR glitches
+                # 4. Baseline tracking with 2-read confirmation (100ms apart) to prevent lag/fade glitches
                 if baseline_minmax is None:
-                    self._sleep_ms(25)
+                    if not self._sleep_ms(100):
+                        break
                     confirm_base = self.vision.read_price(
                         self.vision.capture_region(roi_mm.x, roi_mm.y, roi_mm.w, roi_mm.h)
                     )
                     if confirm_base.value != res_mm.value:
                         self.on_log(f"#{iteration}: Chưa đọc ổn định, thử lại...")
-                        self._do_click(hwnd, m_cancel.x, m_cancel.y)
-                        if not self._sleep_ms(600):
+                        if not self._close_popup_and_wait(hwnd, m_cancel, roi_mm):
+                            break
+                        if not self._sleep_ms(500):
                             break
                         continue
                     baseline_minmax = res_mm.value
@@ -338,15 +357,34 @@ class SnipeEngine:
 
                 triggered = res_mm.value != baseline_minmax
                 if triggered:
-                    # Double-check in 25ms so a single-frame OCR misread (e.g. 113 -> 11,313) never false-triggers
-                    self._sleep_ms(25)
+                    # Re-read after 120ms (and a 3rd time if inconsistent) so lag/fade-in frames never false-trigger
+                    if not self._sleep_ms(120):
+                        break
                     confirm_mm = self.vision.read_price(
                         self.vision.capture_region(roi_mm.x, roi_mm.y, roi_mm.w, roi_mm.h)
                     )
-                    if confirm_mm.value != res_mm.value:
-                        if confirm_mm.value is not None:
-                            res_mm = confirm_mm
-                        triggered = res_mm.value != baseline_minmax
+                    if confirm_mm.value == res_mm.value and confirm_mm.value is not None:
+                        triggered = confirm_mm.value != baseline_minmax
+                    else:
+                        if not self._sleep_ms(120):
+                            break
+                        confirm_mm2 = self.vision.read_price(
+                            self.vision.capture_region(roi_mm.x, roi_mm.y, roi_mm.w, roi_mm.h)
+                        )
+                        if confirm_mm2.value is not None and confirm_mm2.value == confirm_mm.value:
+                            res_mm = confirm_mm2
+                            triggered = res_mm.value != baseline_minmax
+                        elif confirm_mm2.value == baseline_minmax:
+                            res_mm = confirm_mm2
+                            triggered = False
+                        else:
+                            # Still unstable due to lag; cancel safely instead of false-sniping
+                            self.on_log(f"#{iteration}: Giá chưa ổn định do lag, bỏ qua...")
+                            if not self._close_popup_and_wait(hwnd, m_cancel, roi_mm):
+                                break
+                            if not self._sleep_ms(500):
+                                break
+                            continue
 
                 if triggered:
                     # Click K2 to set new price, wait for UI, then click Mua/Bán
@@ -403,16 +441,13 @@ class SnipeEngine:
                     stop_reason = f"Hoàn tất: {reason}"
                     break
                 else:
-                    # Click Hủy immediately, then run K3 OCR + refresh K1 during the random wait
-                    self._do_click(hwnd, m_cancel.x, m_cancel.y, "Hủy")
+                    # Click Hủy and wait until the modal closes cleanly before reading K1 or looping
                     wait_start = time.perf_counter()
+                    if not self._close_popup_and_wait(hwnd, m_cancel, roi_mm):
+                        break
                     if slot_crop is not None:
                         _pos, slot_text = self.vision.read_slot_position(slot_crop, res_mm.value)
 
-                    # Ensure at least 450ms has passed after Hủy so outer screen is clear, then re-read K1
-                    since_cancel_ms = int((time.perf_counter() - wait_start) * 1000)
-                    if since_cancel_ms < 450 and not self._sleep_ms(450 - since_cancel_ms):
-                        break
                     outer_cur = self.vision.read_price(
                         self.vision.capture_region(roi_cur.x, roi_cur.y, roi_cur.w, roi_cur.h)
                     )
